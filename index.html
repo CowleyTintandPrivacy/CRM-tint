@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Cowley Tint & Privacy CRM</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-hover: #273549;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); padding-bottom: 90px;
+    }
+    .hidden { display: none !important; }
+    header {
+      position: sticky; top: 0; z-index: 20; background: rgba(15, 23, 42, 0.95);
+      backdrop-filter: blur(8px); padding: 14px 16px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    header h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    header small { color: var(--muted); font-size: 12px; display: block; }
+    .container { padding: 14px; max-width: 720px; margin: 0 auto; }
+    .btn {
+      border: none; border-radius: 10px; padding: 10px 14px; font-size: 14px; font-weight: 600;
+      cursor: pointer; color: #0f172a; background: var(--accent); display: inline-flex;
+      align-items: center; justify-content: center; gap: 6px; text-decoration: none;
+    }
+    .btn-sm { padding: 7px 10px; font-size: 13px; border-radius: 8px; }
+    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-green { background: var(--green); color: #052e16; }
+    .btn-amber { background: var(--amber); color: #451a03; }
+    .btn-red { background: var(--red); color: #fff; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px; margin-bottom: 12px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .between { justify-content: space-between; }
+    .tabs {
+      display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 10px;
+    }
+    .tab {
+      background: var(--card); color: var(--muted); border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      white-space: nowrap; cursor: pointer;
+    }
+    .tab.active { background: var(--accent); color: #0f172a; border-color: var(--accent); }
+    .badge {
+      font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+      background: #334155; color: #e2e8f0;
+    }
+    .badge-route { background: #0369a1; color: #e0f2fe; }
+    .badge-booked { background: #15803d; color: #dcfce7; }
+    .badge-lead { background: #b45309; color: #fef3c7; }
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px;
+    }
+    .stat { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .stat .val { font-size: 20px; font-weight: 700; }
+    .stat .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    input, select, textarea {
+      width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-size: 15px; margin-top: 4px; margin-bottom: 10px;
+    }
+    label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .fab {
+      position: fixed; bottom: 20px; right: 20px; z-index: 30; width: 58px; height: 58px;
+      border-radius: 50%; font-size: 28px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+    .modal {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 50;
+      display: flex; align-items: flex-end; justify-content: center;
+    }
+    .modal-body {
+      background: var(--card); width: 100%; max-width: 600px; max-height: 90vh;
+      overflow-y: auto; border-radius: 18px 18px 0 0; padding: 18px; border-top: 1px solid var(--border);
+    }
+    .alert-box {
+      background: rgba(56, 189, 248, 0.12); border: 1px solid var(--accent);
+      color: #bae6fd; padding: 10px; border-radius: 10px; font-size: 13px; margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+
+<!-- LOGIN VIEW -->
+<div id="loginView" class="container" style="margin-top: 12vh; max-width: 400px;">
+  <div class="card">
+    <h2 style="margin-top:0;">Cowley Tint & Privacy</h2>
+    <p style="color:var(--muted); font-size:14px;">Sign in to access your mobile CRM or installer route plan.</p>
+    <label>Email</label>
+    <input type="email" id="loginEmail" placeholder="aaron@cowleytintandprivacy.ie" />
+    <label>Password</label>
+    <input type="password" id="loginPassword" placeholder="••••••••" />
+    <button class="btn" style="width:100%; margin-top:6px;" onclick="login()">Sign In</button>
+    <p id="loginError" style="color:var(--red); font-size:13px; margin-bottom:0;"></p>
+  </div>
+</div>
+
+<!-- MAIN APP VIEW -->
+<div id="appView" class="hidden">
+  <header>
+    <div>
+      <h1>Cowley Tint CRM</h1>
+      <small id="userLabel">Loading...</small>
+    </div>
+    <button class="btn btn-ghost btn-sm" onclick="logout()">Sign Out</button>
+  </header>
+
+  <div class="container">
+    <!-- ADMIN STATS -->
+    <div id="adminStats" class="stats-grid hidden">
+      <div class="stat"><div class="lbl">Booked (Next 7d)</div><div class="val" id="statRevenue">€0</div></div>
+      <div class="stat"><div class="lbl">Film Load (7d)</div><div class="val" id="statSqm">0 m²</div></div>
+      <div class="stat"><div class="lbl">New Leads</div><div class="val" id="statLeads">0</div></div>
+      <div class="stat"><div class="lbl">Est. Margin (7d)</div><div class="val" id="statMargin">€0</div></div>
+    </div>
+
+    <!-- FILTER TABS -->
+    <div class="tabs" id="filterTabs">
+      <button class="tab active" onclick="setFilter('All', this)">All</button>
+      <button class="tab" onclick="setFilter('New Lead', this)">New Leads</button>
+      <button class="tab" onclick="setFilter('Waiting on Photos', this)">Photos</button>
+      <button class="tab" onclick="setFilter('Quoted', this)">Quoted</button>
+      <button class="tab" onclick="setFilter('Booked', this)">Booked</button>
+      <button class="tab" onclick="setFilter('Cluster', this)">Area Clusters</button>
+      <button class="tab" onclick="setFilter('Completed & Paid', this)">Done</button>
+    </div>
+
+    <!-- SEARCH -->
+    <input type="search" id="searchInput" placeholder="Search name, Eircode, routing key (e.g. R93)..." oninput="renderJobs()" />
+
+    <!-- VAN LOAD BANNER (ADMIN) -->
+    <div id="vanLoadBox" class="alert-box hidden"></div>
+
+    <!-- JOBS LIST -->
+    <div id="jobsList"></div>
+  </div>
+
+  <!-- ADD BUTTON (ADMIN ONLY) -->
+  <button id="addBtn" class="btn fab hidden" onclick="openJobModal()">+</button>
+</div>
+
+<!-- JOB MODAL -->
+<div id="jobModal" class="modal hidden">
+  <div class="modal-body">
+    <div class="row between" style="margin-bottom:10px;">
+      <h3 style="margin:0;" id="modalTitle">New Lead / Job</h3>
+      <button class="btn btn-ghost btn-sm" onclick="closeJobModal()">Close</button>
+    </div>
+
+    <div id="routeMatchAlert" class="alert-box hidden"></div>
+
+    <input type="hidden" id="jobId" />
+    <label>Client Name *</label>
+    <input type="text" id="clientName" placeholder="John Murphy" />
+
+    <div class="row" style="flex-wrap:nowrap;">
+      <div style="flex:1;">
+        <label>Phone (WhatsApp)</label>
+        <input type="tel" id="phone" placeholder="0871234567" />
+      </div>
+      <div style="flex:1;">
+        <label>Eircode</label>
+        <input type="text" id="eircode" placeholder="R93 X2Y1" oninput="checkRouteMatches()" />
+      </div>
+    </div>
+
+    <div class="row" style="flex-wrap:nowrap;">
+      <div style="flex:1;">
+        <label>Status</label>
+        <select id="status">
+          <option>New Lead</option>
+          <option>Waiting on Photos</option>
+          <option>Quoted</option>
+          <option>Booked</option>
+          <option>Completed & Paid</option>
+        </select>
+      </div>
+      <div style="flex:1;">
+        <label>Job Size</label>
+        <select id="jobSize">
+          <option>Small (1.5 hrs)</option>
+          <option>Medium (3 hrs)</option>
+          <option>Large (Full Day)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row" style="flex-wrap:nowrap;">
+      <div style="flex:1;">
+        <label>Booked Date</label>
+        <input type="date" id="bookedDate" />
+      </div>
+      <div style="flex:0.6;">
+        <label>Stop #</label>
+        <input type="number" id="routeOrder" value="1" min="1" />
+      </div>
+    </div>
+
+    <div id="adminOnlyFields">
+      <div class="row" style="flex-wrap:nowrap;">
+        <div style="flex:1;">
+          <label>Film Type</label>
+          <select id="filmType">
+            <option>Silver 80 C</option>
+            <option>Silver 80 XC</option>
+            <option>Frosted Privacy</option>
+            <option>Security Film</option>
+            <option>Solar Neutral</option>
+          </select>
+        </div>
+        <div style="flex:0.7;">
+          <label>Est. m²</label>
+          <input type="number" id="sqm" step="0.1" value="0" />
+        </div>
+      </div>
+
+      <div class="row" style="flex-wrap:nowrap;">
+        <div style="flex:1;">
+          <label>Quoted Price (€)</label>
+          <input type="number" id="quotedPrice" step="1" value="0" />
+        </div>
+        <div style="flex:1;">
+          <label>Material Cost (€)</label>
+          <input type="number" id="materialCost" step="1" value="0" />
+        </div>
+      </div>
+
+      <div class="row" style="flex-wrap:nowrap;">
+        <div style="flex:1;">
+          <label>Assign Installer</label>
+          <select id="assignedTo"><option value="">Unassigned</option></select>
+        </div>
+        <div style="flex:1;">
+          <label>Payment Method</label>
+          <select id="paymentMethod">
+            <option>Revolut</option>
+            <option>Cash</option>
+            <option>Bank Transfer</option>
+          </select>
+        </div>
+      </div>
+
+      <label style="display:flex; align-items:center; gap:8px; margin:8px 0 12px;">
+        <input type="checkbox" id="depositPaid" style="width:auto; margin:0;" /> Deposit Paid
+      </label>
+    </div>
+
+    <label>Access / Glass / Installer Notes</label>
+    <textarea id="notes" rows="3" placeholder="e.g. Front porch + 2 upstairs panes. Ladder needed. Tight driveway."></textarea>
+
+    <div class="row between" style="margin-top:8px;">
+      <button id="deleteBtn" class="btn btn-red btn-sm hidden" onclick="deleteJob()">Delete</button>
+      <button class="btn" style="flex:1;" onclick="saveJob()">Save Job</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ====== PASTE YOUR SUPABASE KEYS HERE ======
+  const SUPABASE_URL = 'https://hnnsnxbswwtifvslsooa.supabase.co';
+  const SUPABASE_ANON_KEY = 'sb_publishable_vl7f98bIgVvhsCN9vGhs2A_RH7EGFGC';
+  // ===========================================
+
+  const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  let currentUser = null;
+  let currentProfile = null;
+  let allJobs = [];
+  let installers = [];
+  let activeFilter = 'All';
+
+  async function init() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (session) {
+      currentUser = session.user;
+      await loadProfileAndData();
+    }
+  }
+
+  async function login() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) {
+      document.getElementById('loginError').textContent = error.message;
+      return;
+    }
+    currentUser = data.user;
+    await loadProfileAndData();
+  }
+
+  async function logout() {
+    await sb.auth.signOut();
+    location.reload();
+  }
+
+  async function loadProfileAndData() {
+    const { data: prof } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+    currentProfile = prof || { role: 'admin', full_name: currentUser.email };
+    const isAdmin = currentProfile.role === 'admin';
+
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('appView').classList.remove('hidden');
+    document.getElementById('userLabel').textContent = `${currentProfile.full_name} (${currentProfile.role})`;
+
+    if (isAdmin) {
+      document.getElementById('adminStats').classList.remove('hidden');
+      document.getElementById('addBtn').classList.remove('hidden');
+      document.getElementById('vanLoadBox').classList.remove('hidden');
+      const { data: staff } = await sb.from('profiles').select('*').eq('is_active', true);
+      installers = staff || [];
+      const sel = document.getElementById('assignedTo');
+      sel.innerHTML = '<option value="">Unassigned</option>' +
+        installers.map(s => `<option value="${s.id}">${s.full_name}</option>`).join('');
+    } else {
+      document.getElementById('adminOnlyFields').classList.add('hidden');
+      document.getElementById('filterTabs').classList.add('hidden');
+      activeFilter = 'Booked';
+    }
+
+    await fetchJobs();
+  }
+
+  async function fetchJobs() {
+    const { data, error } = await sb.from('jobs').select('*').order('booked_date', { ascending: true, nullsFirst: false }).order('route_order', { ascending: true });
+    if (!error) {
+      allJobs = data || [];
+      updateStats();
+      renderJobs();
+    }
+  }
+
+  function updateStats() {
+    if (currentProfile.role !== 'admin') return;
+    const today = new Date();
+    const next7 = new Date(); next7.setDate(today.getDate() + 7);
+    const todayStr = today.toISOString().split('T')[0];
+    const next7Str = next7.toISOString().split('T')[0];
+
+    let rev = 0, sqm = 0, mat = 0, leads = 0;
+    const filmTotals = {};
+    allJobs.forEach(j => {
+      if (j.status === 'New Lead') leads++;
+      if (j.status === 'Booked' && j.booked_date && j.booked_date >= todayStr && j.booked_date <= next7Str) {
+        rev += Number(j.quoted_price || 0);
+        mat += Number(j.material_cost || 0);
+        sqm += Number(j.sqm || 0);
+        filmTotals[j.film_type] = (filmTotals[j.film_type] || 0) + Number(j.sqm || 0);
+      }
+    });
+    document.getElementById('statRevenue').textContent = `€${rev.toFixed(0)}`;
+    document.getElementById('statSqm').textContent = `${sqm.toFixed(1)} m²`;
+    document.getElementById('statLeads').textContent = leads;
+    document.getElementById('statMargin').textContent = `€${(rev - mat).toFixed(0)}`;
+
+    const loadParts = Object.entries(filmTotals).map(([k, v]) => `${k}: <b>${v.toFixed(1)} m²</b>`);
+    document.getElementById('vanLoadBox').innerHTML = loadParts.length
+      ? `<b>Weekly Van Load (next 7 days):</b> ${loadParts.join(' · ')}`
+      : `<b>Weekly Van Load:</b> No booked jobs in the next 7 days.`;
+  }
+
+  function setFilter(f, el) {
+    activeFilter = f;
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    if (el) el.classList.add('active');
+    renderJobs();
+  }
+
+  function waLink(phone, text) {
+    if (!phone) return '#';
+    let clean = phone.replace(/\D/g, '');
+    if (clean.startsWith('0')) clean = '353' + clean.slice(1);
+    return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  }
+
+  function mapsLink(eircode) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(eircode || '')}`;
+  }
+
+  function renderJobs() {
+    const q = document.getElementById('searchInput').value.trim().toLowerCase();
+    const isAdmin = currentProfile.role === 'admin';
+    let list = allJobs.filter(j => {
+      const matchQ = !q || (j.client_name||'').toLowerCase().includes(q) || (j.eircode||'').toLowerCase().includes(q) || (j.routing_key||'').toLowerCase().includes(q);
+      if (!matchQ) return false;
+      if (activeFilter === 'All') return true;
+      if (activeFilter === 'Cluster') return j.status === 'Booked' || j.status === 'Quoted';
+      return j.status === activeFilter;
+    });
+
+    if (activeFilter === 'Cluster') {
+      list.sort((a, b) => (a.routing_key || 'ZZZ').localeCompare(b.routing_key || 'ZZZ'));
+    }
+
+    const container = document.getElementById('jobsList');
+    if (!list.length) {
+      container.innerHTML = `<div class="card" style="text-align:center; color:var(--muted);">No jobs match this view.</div>`;
+      return;
+    }
+
+    container.innerHTML = list.map(j => {
+      const badgeClass = j.status === 'Booked' ? 'badge-booked' : (j.status === 'New Lead' ? 'badge-lead' : '');
+      const reviewMsg = `Hi ${j.client_name.split(' ')[0]}, thanks for having Cowley Tint & Privacy today! If you're happy with the glass, we'd really appreciate a quick Google review.`;
+      const nudgeMsg = `Hi ${j.client_name.split(' ')[0]}, just checking in on your window tinting quote—I'm working near ${j.routing_key || 'your area'} soon if you'd like me to slot you in.`;
+      return `
+        <div class="card">
+          <div class="row between">
+            <div>
+              <strong>${j.client_name}</strong>
+              ${j.routing_key ? `<span class="badge badge-route">${j.routing_key}</span>` : ''}
+            </div>
+            <span class="badge ${badgeClass}">${j.status}</span>
+          </div>
+          <div style="font-size:13px; color:var(--muted); margin:6px 0;">
+            ${j.eircode ? `📍 ${j.eircode} · ` : ''}${j.booked_date ? `📅 ${j.booked_date} (Stop ${j.route_order})` : 'Unscheduled'} · ${j.job_size}
+          </div>
+          <div style="font-size:13px; margin-bottom:8px;">
+            Film: <b>${j.film_type || '-'}</b> (${j.sqm || 0} m²)
+            ${isAdmin ? ` · Quote: <b>€${j.quoted_price || 0}</b> ${j.deposit_paid ? '✅ Dep' : ''}` : ''}
+          </div>
+          ${j.notes ? `<div style="font-size:12px; color:#cbd5e1; margin-bottom:10px; background:#0f172a; padding:8px; border-radius:8px;">${j.notes}</div>` : ''}
+          <div class="row">
+            ${j.phone ? `<a class="btn btn-green btn-sm" href="${waLink(j.phone, j.status === 'Completed & Paid' ? reviewMsg : nudgeMsg)}" target="_blank">WhatsApp</a>` : ''}
+            ${j.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${j.phone}">Call</a>` : ''}
+            ${j.eircode ? `<a class="btn btn-ghost btn-sm" href="${mapsLink(j.eircode)}" target="_blank">Maps</a>` : ''}
+            <button class="btn btn-ghost btn-sm" onclick='editJob(${JSON.stringify(j).replace(/'/g, "&#39;")})'>Edit</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openJobModal() {
+    document.getElementById('modalTitle').textContent = 'New Lead / Job';
+    document.getElementById('jobId').value = '';
+    document.getElementById('clientName').value = '';
+    document.getElementById('phone').value = '';
+    document.getElementById('eircode').value = '';
+    document.getElementById('status').value = 'New Lead';
+    document.getElementById('jobSize').value = 'Small (1.5 hrs)';
+    document.getElementById('bookedDate').value = '';
+    document.getElementById('routeOrder').value = '1';
+    document.getElementById('filmType').value = 'Silver 80 C';
+    document.getElementById('sqm').value = '0';
+    document.getElementById('quotedPrice').value = '0';
+    document.getElementById('materialCost').value = '0';
+    document.getElementById('assignedTo').value = '';
+    document.getElementById('paymentMethod').value = 'Revolut';
+    document.getElementById('depositPaid').checked = false;
+    document.getElementById('notes').value = '';
+    document.getElementById('deleteBtn').classList.add('hidden');
+    document.getElementById('routeMatchAlert').classList.add('hidden');
+    document.getElementById('jobModal').classList.remove('hidden');
+  }
+
+  function editJob(j) {
+    document.getElementById('modalTitle').textContent = 'Edit Job';
+    document.getElementById('jobId').value = j.id;
+    document.getElementById('clientName').value = j.client_name || '';
+    document.getElementById('phone').value = j.phone || '';
+    document.getElementById('eircode').value = j.eircode || '';
+    document.getElementById('status').value = j.status;
+    document.getElementById('jobSize').value = j.job_size || 'Small (1.5 hrs)';
+    document.getElementById('bookedDate').value = j.booked_date || '';
+    document.getElementById('routeOrder').value = j.route_order || 1;
+    document.getElementById('filmType').value = j.film_type || 'Silver 80 C';
+    document.getElementById('sqm').value = j.sqm || 0;
+    document.getElementById('quotedPrice').value = j.quoted_price || 0;
+    document.getElementById('materialCost').value = j.material_cost || 0;
+    document.getElementById('assignedTo').value = j.assigned_to || '';
+    document.getElementById('paymentMethod').value = j.payment_method || 'Revolut';
+    document.getElementById('depositPaid').checked = !!j.deposit_paid;
+    document.getElementById('notes').value = j.notes || '';
+    document.getElementById('deleteBtn').classList.toggle('hidden', currentProfile.role !== 'admin');
+    checkRouteMatches();
+    document.getElementById('jobModal').classList.remove('hidden');
+  }
+
+  function closeJobModal() {
+    document.getElementById('jobModal').classList.add('hidden');
+  }
+
+  function checkRouteMatches() {
+    const raw = document.getElementById('eircode').value.replace(/\s+/g, '').toUpperCase();
+    const box = document.getElementById('routeMatchAlert');
+    const currentId = document.getElementById('jobId').value;
+    if (raw.length < 3) { box.classList.add('hidden'); return; }
+    const key = raw.slice(0, 3);
+    const matches = allJobs.filter(j => j.id !== currentId && j.routing_key === key && (j.status === 'Booked' || j.status === 'Quoted'));
+    if (matches.length) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<b>${key} Route Match:</b> You already have ${matches.length} job(s) in this area:<br>` +
+        matches.map(m => `• ${m.client_name} (${m.status}${m.booked_date ? ', ' + m.booked_date : ''})`).join('<br>');
+    } else {
+      box.classList.add('hidden');
+    }
+  }
+
+  async function saveJob() {
+    const id = document.getElementById('jobId').value;
+    const payload = {
+      client_name: document.getElementById('clientName').value.trim(),
+      phone: document.getElementById('phone').value.trim(),
+      eircode: document.getElementById('eircode').value.trim().toUpperCase(),
+      status: document.getElementById('status').value,
+      job_size: document.getElementById('jobSize').value,
+      booked_date: document.getElementById('bookedDate').value || null,
+      route_order: Number(document.getElementById('routeOrder').value || 1),
+      notes: document.getElementById('notes').value.trim()
+    };
+    if (currentProfile.role === 'admin') {
+      payload.film_type = document.getElementById('filmType').value;
+      payload.sqm = Number(document.getElementById('sqm').value || 0);
+      payload.quoted_price = Number(document.getElementById('quotedPrice').value || 0);
+      payload.material_cost = Number(document.getElementById('materialCost').value || 0);
+      payload.assigned_to = document.getElementById('assignedTo').value || null;
+      payload.payment_method = document.getElementById('paymentMethod').value;
+      payload.deposit_paid = document.getElementById('depositPaid').checked;
+    }
+    if (!payload.client_name) return alert('Client name is required.');
+
+    const res = id
+      ? await sb.from('jobs').update(payload).eq('id', id)
+      : await sb.from('jobs').insert(payload);
+
+    if (res.error) return alert(res.error.message);
+    closeJobModal();
+    await fetchJobs();
+  }
+
+  async function deleteJob() {
+    const id = document.getElementById('jobId').value;
+    if (!id || !confirm('Delete this job?')) return;
+    await sb.from('jobs').delete().eq('id', id);
+    closeJobModal();
+    await fetchJobs();
+  }
+
+  init();
+</script>
+</body>
+</html>
