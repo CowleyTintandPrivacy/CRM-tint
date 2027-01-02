@@ -327,9 +327,9 @@
       return { capMinutes: 480, windowLabel: '8.0h default' };
     }
 
-    const startMins = sr - 60; // 1 hr before sunrise
-    const endMins = ss - 60;   // 1 hr before sunset (change to + 60 if you want 1 hr after)
-    const capMinutes = Math.max(240, Math.round(endMins - startMins));
+   const startMins = sr; // sunrise
+const endMins = ss; // sunset
+const capMinutes = Math.max(240, Math.round(endMins - startMins));
 
     const fmt = (utcMins) => {
       const dt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, Math.round(utcMins)));
