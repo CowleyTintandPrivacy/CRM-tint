@@ -141,8 +141,13 @@
       <button class="tab" onclick="setFilter('Completed & Paid', this)">Done</button>
     </div>
 
-    <!-- SEARCH -->
-    <input type="search" id="searchInput" placeholder="Search name, Eircode, routing key (e.g. R93)..." oninput="renderJobs()" />
+    <!-- SEARCH & ROUTE OPTIMIZER -->
+    <div class="row" style="margin-bottom:6px;">
+      <input type="search" id="searchInput" style="flex:1; margin:0;" placeholder="Search name, Eircode, routing key (e.g. R93)..." oninput="renderJobs()" />
+      <input type="date" id="optimizeDate" style="width:auto; margin:0;" title="Date to optimize" />
+      <button class="btn btn-ghost btn-sm" onclick="optimizeDayRoute()">Optimize Day</button>
+    </div>
+    <div id="routePlanBox" class="alert-box hidden"></div>
 
     <!-- VAN LOAD BANNER (ADMIN) -->
     <div id="vanLoadBox" class="alert-box hidden"></div>
@@ -176,7 +181,7 @@
       </div>
       <div style="flex:1;">
         <label>Eircode</label>
-        <input type="text" id="eircode" placeholder="R93 X2Y1" oninput="checkRouteMatches()" />
+        <input type="text" id="eircode" placeholder="R93 X2Y1" oninput="scheduleRouteMatchCheck()" />
       </div>
     </div>
 
@@ -193,7 +198,7 @@
       </div>
       <div style="flex:1;">
         <label>Job Size</label>
-        <select id="jobSize">
+        <select id="jobSize" onchange="scheduleRouteMatchCheck()">
           <option>Small (1.5 hrs)</option>
           <option>Medium (3 hrs)</option>
           <option>Large (Full Day)</option>
@@ -202,19 +207,19 @@
     </div>
 
     <div class="row" style="flex-wrap:nowrap;">
-  <div style="flex:1;">
-    <label>Booked Date</label>
-    <input type="date" id="bookedDate" />
-  </div>
-  <div style="flex:1;">
-    <label>Lead Received</label>
-    <input type="text" id="leadReceived" readonly style="opacity:0.8;" />
-  </div>
-  <div style="flex:0.6;">
-    <label>Stop #</label>
-    <input type="number" id="routeOrder" value="1" min="1" />
-  </div>
-</div>
+      <div style="flex:1;">
+        <label>Booked Date</label>
+        <input type="date" id="bookedDate" onchange="scheduleRouteMatchCheck()" />
+      </div>
+      <div style="flex:1;">
+        <label>Lead Received</label>
+        <input type="text" id="leadReceived" readonly style="opacity:0.8;" />
+      </div>
+      <div style="flex:0.6;">
+        <label>Stop #</label>
+        <input type="number" id="routeOrder" value="1" min="1" />
+      </div>
+    </div>
 
     <div id="adminOnlyFields">
       <div class="row" style="flex-wrap:nowrap;">
@@ -276,10 +281,15 @@
 </div>
 
 <script>
-  // ====== PASTE YOUR SUPABASE KEYS HERE ======
+  // ====== KEYS ======
   const SUPABASE_URL = 'https://hnnsnxbswwtifvslsooa.supabase.co';
   const SUPABASE_ANON_KEY = 'sb_publishable_vl7f98bIgVvhsCN9vGhs2A_RH7EGFGC';
-  // ===========================================
+  const GOOGLE_MAPS_API_KEY = 'AIzaSyA9XmbSZMT-sh6gHPuNN78fDAq1U6uaRKk';
+  // ================
+
+  // Base fallback (Rathvilly / Carlow area) if a day has no prior stop yet
+  const BASE_POINT = { lat: 52.875, lng: -6.688, label: 'Base (Carlow)' };
+  const DAILY_WORK_MINUTES = 480; // 8-hour working day cap
 
   const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   let currentUser = null;
@@ -287,285 +297,68 @@
   let allJobs = [];
   let installers = [];
   let activeFilter = 'All';
+  let routeMatchTimer = null;
 
-  async function init() {
-    const { data: { session } } = await sb.auth.getSession();
-    if (session) {
-      currentUser = session.user;
-      await loadProfileAndData();
-    }
+  const geoCache = JSON.parse(localStorage.getItem('ctp_geo_cache_v1') || '{}');
+  const routeCache = JSON.parse(localStorage.getItem('ctp_route_cache_v1') || '{}');
+
+  function saveCaches() {
+    localStorage.setItem('ctp_geo_cache_v1', JSON.stringify(geoCache));
+    localStorage.setItem('ctp_route_cache_v1', JSON.stringify(routeCache));
   }
 
-  async function login() {
-    const email = document.getElementById('loginEmail').value.trim();
-    const password = document.getElementById('loginPassword').value;
-    const { data, error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) {
-      document.getElementById('loginError').textContent = error.message;
-      return;
-    }
-    currentUser = data.user;
-    await loadProfileAndData();
+  function normalizeEircode(code) {
+    return (code || '').replace(/\s+/g, '').toUpperCase();
   }
 
-  async function logout() {
-    await sb.auth.signOut();
-    location.reload();
+  function jobDurationMinutes(jobSize) {
+    if (!jobSize) return 90;
+    if (jobSize.includes('Full Day') || jobSize.includes('Large')) return 420;
+    if (jobSize.includes('3 hrs') || jobSize.includes('Medium')) return 180;
+    return 90;
   }
 
-  async function loadProfileAndData() {
-    const { data: prof } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
-    currentProfile = prof || { role: 'admin', full_name: currentUser.email };
-    const isAdmin = currentProfile.role === 'admin';
+  async function geocodeEircode(eircode) {
+    const clean = normalizeEircode(eircode);
+    if (!clean || !GOOGLE_MAPS_API_KEY || GOOGLE_MAPS_API_KEY.startsWith('PASTE_')) return null;
+    if (geoCache[clean]) return geoCache[clean];
 
-    document.getElementById('loginView').classList.add('hidden');
-    document.getElementById('appView').classList.remove('hidden');
-    document.getElementById('userLabel').textContent = `${currentProfile.full_name} (${currentProfile.role})`;
+    const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(clean + ', Ireland')}&region=ie&key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    const loc = data?.results?.[0]?.geometry?.location;
+    if (!loc) return null;
 
-    if (isAdmin) {
-      document.getElementById('adminStats').classList.remove('hidden');
-      document.getElementById('addBtn').classList.remove('hidden');
-      document.getElementById('vanLoadBox').classList.remove('hidden');
-      const { data: staff } = await sb.from('profiles').select('*').eq('is_active', true);
-      installers = staff || [];
-      const sel = document.getElementById('assignedTo');
-      sel.innerHTML = '<option value="">Unassigned</option>' +
-        installers.map(s => `<option value="${s.id}">${s.full_name}</option>`).join('');
-    } else {
-      document.getElementById('adminOnlyFields').classList.add('hidden');
-      document.getElementById('filterTabs').classList.add('hidden');
-      activeFilter = 'Booked';
-    }
-
-    await fetchJobs();
+    const coords = { lat: Number(loc.lat), lng: Number(loc.lng) };
+    geoCache[clean] = coords;
+    saveCaches();
+    return coords;
   }
 
-  async function fetchJobs() {
-    const { data, error } = await sb.from('jobs').select('*').order('booked_date', { ascending: true, nullsFirst: false }).order('route_order', { ascending: true });
-    if (!error) {
-      allJobs = data || [];
-      updateStats();
-      renderJobs();
-    }
-  }
+  async function computeDrivingLeg(origin, destination) {
+    if (!origin || !destination || !GOOGLE_MAPS_API_KEY || GOOGLE_MAPS_API_KEY.startsWith('PASTE_')) return null;
+    const key = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}->${destination.lat.toFixed(4)},${destination.lng.toFixed(4)}`;
+    if (routeCache[key]) return routeCache[key];
 
-  function updateStats() {
-    if (currentProfile.role !== 'admin') return;
-    const today = new Date();
-    const next7 = new Date(); next7.setDate(today.getDate() + 7);
-    const todayStr = today.toISOString().split('T')[0];
-    const next7Str = next7.toISOString().split('T')[0];
-
-    let rev = 0, sqm = 0, mat = 0, leads = 0;
-    const filmTotals = {};
-    allJobs.forEach(j => {
-      if (j.status === 'New Lead') leads++;
-      if (j.status === 'Booked' && j.booked_date && j.booked_date >= todayStr && j.booked_date <= next7Str) {
-        rev += Number(j.quoted_price || 0);
-        mat += Number(j.material_cost || 0);
-        sqm += Number(j.sqm || 0);
-        filmTotals[j.film_type] = (filmTotals[j.film_type] || 0) + Number(j.sqm || 0);
-      }
+    const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters'
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
+        destination: { location: { latLng: { latitude: destination.lat, longitude: destination.lng } } },
+        travelMode: 'DRIVE',
+        routingPreference: 'TRAFFIC_AWARE'
+      })
     });
-    document.getElementById('statRevenue').textContent = `€${rev.toFixed(0)}`;
-    document.getElementById('statSqm').textContent = `${sqm.toFixed(1)} m²`;
-    document.getElementById('statLeads').textContent = leads;
-    document.getElementById('statMargin').textContent = `€${(rev - mat).toFixed(0)}`;
+    if (!res.ok) return null;
+    const data = await res.json();
+    const route = data?.routes?.[0];
+    if (!route) return null;
 
-    const loadParts = Object.entries(filmTotals).map(([k, v]) => `${k}: <b>${v.toFixed(1)} m²</b>`);
-    document.getElementById('vanLoadBox').innerHTML = loadParts.length
-      ? `<b>Weekly Van Load (next 7 days):</b> ${loadParts.join(' · ')}`
-      : `<b>Weekly Van Load:</b> No booked jobs in the next 7 days.`;
-  }
-
-  function setFilter(f, el) {
-    activeFilter = f;
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    if (el) el.classList.add('active');
-    renderJobs();
-  }
-
-  function waLink(phone, text) {
-    if (!phone) return '#';
-    let clean = phone.replace(/\D/g, '');
-    if (clean.startsWith('0')) clean = '353' + clean.slice(1);
-    return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
-  }
-
-  function mapsLink(eircode) {
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(eircode || '')}`;
-  }
-
-  function renderJobs() {
-    const q = document.getElementById('searchInput').value.trim().toLowerCase();
-    const isAdmin = currentProfile.role === 'admin';
-    let list = allJobs.filter(j => {
-      const matchQ = !q || (j.client_name||'').toLowerCase().includes(q) || (j.eircode||'').toLowerCase().includes(q) || (j.routing_key||'').toLowerCase().includes(q);
-      if (!matchQ) return false;
-      if (activeFilter === 'All') return true;
-      if (activeFilter === 'Cluster') return j.status === 'Booked' || j.status === 'Quoted';
-      return j.status === activeFilter;
-    });
-
-    if (activeFilter === 'Cluster') {
-      list.sort((a, b) => (a.routing_key || 'ZZZ').localeCompare(b.routing_key || 'ZZZ'));
-    }
-
-    const container = document.getElementById('jobsList');
-    if (!list.length) {
-      container.innerHTML = `<div class="card" style="text-align:center; color:var(--muted);">No jobs match this view.</div>`;
-      return;
-    }
-
-    container.innerHTML = list.map(j => {
-      const badgeClass = j.status === 'Booked' ? 'badge-booked' : (j.status === 'New Lead' ? 'badge-lead' : '');
-      const reviewMsg = `Hi ${j.client_name.split(' ')[0]}, thanks for having Cowley Tint & Privacy today! If you're happy with the glass, we'd really appreciate a quick Google review.`;
-      const nudgeMsg = `Hi ${j.client_name.split(' ')[0]}, just checking in on your window tinting quote—I'm working near ${j.routing_key || 'your area'} soon if you'd like me to slot you in.`;
-      return `
-        <div class="card">
-          <div class="row between">
-            <div>
-              <strong>${j.client_name}</strong>
-              ${j.routing_key ? `<span class="badge badge-route">${j.routing_key}</span>` : ''}
-            </div>
-            <span class="badge ${badgeClass}">${j.status}</span>
-          </div>
-          <div style="font-size:13px; color:var(--muted); margin:6px 0;">
-            ${j.eircode ? `📍 ${j.eircode} · ` : ''}${j.booked_date ? `📅 ${j.booked_date} (Stop ${j.route_order})` : 'Unscheduled'} · ${j.job_size}
-          </div>
-          <div style="font-size:13px; margin-bottom:8px;">
-            Film: <b>${j.film_type || '-'}</b> (${j.sqm || 0} m²)
-            ${isAdmin ? ` · Quote: <b>€${j.quoted_price || 0}</b> ${j.deposit_paid ? '✅ Dep' : ''}` : ''}
-          </div>
-          ${j.notes ? `<div style="font-size:12px; color:#cbd5e1; margin-bottom:10px; background:#0f172a; padding:8px; border-radius:8px;">${j.notes}</div>` : ''}
-          <div class="row">
-            ${j.phone ? `<a class="btn btn-green btn-sm" href="${waLink(j.phone, j.status === 'Completed & Paid' ? reviewMsg : nudgeMsg)}" target="_blank">WhatsApp</a>` : ''}
-            ${j.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${j.phone}">Call</a>` : ''}
-            ${j.eircode ? `<a class="btn btn-ghost btn-sm" href="${mapsLink(j.eircode)}" target="_blank">Maps</a>` : ''}
-            <button class="btn btn-ghost btn-sm" onclick='editJob(${JSON.stringify(j).replace(/'/g, "&#39;")})'>Edit</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
-
-  function openJobModal() {
-    document.getElementById('modalTitle').textContent = 'New Lead / Job';
-    document.getElementById('jobId').value = '';
-    document.getElementById('clientName').value = '';
-    document.getElementById('phone').value = '';
-    document.getElementById('eircode').value = '';
-    document.getElementById('status').value = 'New Lead';
-    document.getElementById('jobSize').value = 'Small (1.5 hrs)';
-    document.getElementById('leadReceived').value = '';
-    document.getElementById('bookedDate').value = '';
-    document.getElementById('routeOrder').value = '1';
-    document.getElementById('filmType').value = 'Silver 80 C';
-    document.getElementById('sqm').value = '0';
-    document.getElementById('quotedPrice').value = '0';
-    document.getElementById('materialCost').value = '0';
-    document.getElementById('assignedTo').value = '';
-    document.getElementById('paymentMethod').value = 'Revolut';
-    document.getElementById('depositPaid').checked = false;
-    document.getElementById('notes').value = '';
-    document.getElementById('deleteBtn').classList.add('hidden');
-    document.getElementById('routeMatchAlert').classList.add('hidden');
-    document.getElementById('jobModal').classList.remove('hidden');
-  }
-
-  function editJob(j) {
-    document.getElementById('modalTitle').textContent = 'Edit Job';
-    document.getElementById('jobId').value = j.id;
-    document.getElementById('clientName').value = j.client_name || '';
-    document.getElementById('phone').value = j.phone || '';
-    document.getElementById('eircode').value = j.eircode || '';
-    document.getElementById('status').value = j.status;
-    document.getElementById('jobSize').value = j.job_size || 'Small (1.5 hrs)';
-    document.getElementById('bookedDate').value = j.booked_date || '';
-    document.getElementById('leadReceived').value = j.lead_received
-  ? new Date(j.lead_received).toLocaleString('en-IE', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    })
-  : '—';
-    document.getElementById('routeOrder').value = j.route_order || 1;
-    document.getElementById('filmType').value = j.film_type || 'Silver 80 C';
-    document.getElementById('sqm').value = j.sqm || 0;
-    document.getElementById('quotedPrice').value = j.quoted_price || 0;
-    document.getElementById('materialCost').value = j.material_cost || 0;
-    document.getElementById('assignedTo').value = j.assigned_to || '';
-    document.getElementById('paymentMethod').value = j.payment_method || 'Revolut';
-    document.getElementById('depositPaid').checked = !!j.deposit_paid;
-    document.getElementById('notes').value = j.notes || '';
-    document.getElementById('deleteBtn').classList.toggle('hidden', currentProfile.role !== 'admin');
-    checkRouteMatches();
-    document.getElementById('jobModal').classList.remove('hidden');
-  }
-
-  function closeJobModal() {
-    document.getElementById('jobModal').classList.add('hidden');
-  }
-
-  function checkRouteMatches() {
-    const raw = document.getElementById('eircode').value.replace(/\s+/g, '').toUpperCase();
-    const box = document.getElementById('routeMatchAlert');
-    const currentId = document.getElementById('jobId').value;
-    if (raw.length < 3) { box.classList.add('hidden'); return; }
-    const key = raw.slice(0, 3);
-    const matches = allJobs.filter(j => j.id !== currentId && j.routing_key === key && (j.status === 'Booked' || j.status === 'Quoted'));
-    if (matches.length) {
-      box.classList.remove('hidden');
-      box.innerHTML = `<b>${key} Route Match:</b> You already have ${matches.length} job(s) in this area:<br>` +
-        matches.map(m => `• ${m.client_name} (${m.status}${m.booked_date ? ', ' + m.booked_date : ''})`).join('<br>');
-    } else {
-      box.classList.add('hidden');
-    }
-  }
-
-  async function saveJob() {
-    const id = document.getElementById('jobId').value;
-    const payload = {
-      client_name: document.getElementById('clientName').value.trim(),
-      phone: document.getElementById('phone').value.trim(),
-      eircode: document.getElementById('eircode').value.trim().toUpperCase(),
-      status: document.getElementById('status').value,
-      job_size: document.getElementById('jobSize').value,
-      booked_date: document.getElementById('bookedDate').value || null,
-      route_order: Number(document.getElementById('routeOrder').value || 1),
-      notes: document.getElementById('notes').value.trim()
-    };
-    if (currentProfile.role === 'admin') {
-      payload.film_type = document.getElementById('filmType').value;
-      payload.sqm = Number(document.getElementById('sqm').value || 0);
-      payload.quoted_price = Number(document.getElementById('quotedPrice').value || 0);
-      payload.material_cost = Number(document.getElementById('materialCost').value || 0);
-      payload.assigned_to = document.getElementById('assignedTo').value || null;
-      payload.payment_method = document.getElementById('paymentMethod').value;
-      payload.deposit_paid = document.getElementById('depositPaid').checked;
-    }
-    if (!payload.client_name) return alert('Client name is required.');
-
-    const res = id
-      ? await sb.from('jobs').update(payload).eq('id', id)
-      : await sb.from('jobs').insert(payload);
-
-    if (res.error) return alert(res.error.message);
-    closeJobModal();
-    await fetchJobs();
-  }
-
-  async function deleteJob() {
-    const id = document.getElementById('jobId').value;
-    if (!id || !confirm('Delete this job?')) return;
-    await sb.from('jobs').delete().eq('id', id);
-    closeJobModal();
-    await fetchJobs();
-  }
-
-  init();
-</script>
-</body>
-</html>
+    const seconds = parseInt(String(route.duration || '0').replace('s', ''), 10) || 0;
+    const info = {
+      minutes: Math.max(1,
