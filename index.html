@@ -289,6 +289,8 @@
 
   // Base fallback (Rathvilly / Carlow area) if a day has no prior stop yet
   const BASE_POINT = { lat: 52.875, lng: -6.688, label: 'Base (Carlow)' };
+
+  // Dynamic daylight capacity helper (1 hr before sunrise -> 1 hr before sunset)
   function getDaylightCapacity(dateStr, lat = BASE_POINT.lat, lng = BASE_POINT.lng) {
     const d = dateStr ? new Date(dateStr + 'T12:00:00Z') : new Date();
     const startOfYear = new Date(Date.UTC(d.getUTCFullYear(), 0, 0));
@@ -326,7 +328,7 @@
     }
 
     const startMins = sr - 60; // 1 hr before sunrise
-    const endMins = ss - 60;   // 1 hr before sunset (flip to + 60 if you want 1 hr after)
+    const endMins = ss - 60;   // 1 hr before sunset (change to + 60 if you want 1 hr after)
     const capMinutes = Math.max(240, Math.round(endMins - startMins));
 
     const fmt = (utcMins) => {
@@ -410,4 +412,412 @@
 
     const seconds = parseInt(String(route.duration || '0').replace('s', ''), 10) || 0;
     const info = {
-      minutes: Math.max(1,
+      minutes: Math.max(1, Math.round(seconds / 60)),
+      km: Number(((route.distanceMeters || 0) / 1000).toFixed(1))
+    };
+    routeCache[key] = info;
+    saveCaches();
+    return info;
+  }
+
+  async function init() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (session) {
+      currentUser = session.user;
+      await loadProfileAndData();
+    }
+  }
+
+  async function login() {
+    const email = document.getElementById('loginEmail').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) {
+      document.getElementById('loginError').textContent = error.message;
+      return;
+    }
+    currentUser = data.user;
+    await loadProfileAndData();
+  }
+
+  async function logout() {
+    await sb.auth.signOut();
+    location.reload();
+  }
+
+  async function loadProfileAndData() {
+    const { data: prof } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+    currentProfile = prof || { role: 'admin', full_name: currentUser.email };
+    const isAdmin = currentProfile.role === 'admin';
+
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('appView').classList.remove('hidden');
+    document.getElementById('userLabel').textContent = `${currentProfile.full_name} (${currentProfile.role})`;
+
+    const optDate = document.getElementById('optimizeDate');
+    if (!optDate.value) optDate.value = new Date().toISOString().split('T')[0];
+
+    if (isAdmin) {
+      document.getElementById('adminStats').classList.remove('hidden');
+      document.getElementById('addBtn').classList.remove('hidden');
+      document.getElementById('vanLoadBox').classList.remove('hidden');
+      const { data: staff } = await sb.from('profiles').select('*').eq('is_active', true);
+      installers = staff || [];
+      const sel = document.getElementById('assignedTo');
+      sel.innerHTML = '<option value="">Unassigned</option>' +
+        installers.map(s => `<option value="${s.id}">${s.full_name}</option>`).join('');
+    } else {
+      document.getElementById('adminOnlyFields').classList.add('hidden');
+      document.getElementById('filterTabs').classList.add('hidden');
+      activeFilter = 'Booked';
+    }
+
+    await fetchJobs();
+  }
+
+  async function fetchJobs() {
+    const { data, error } = await sb.from('jobs').select('*').order('booked_date', { ascending: true, nullsFirst: false }).order('route_order', { ascending: true });
+    if (!error) {
+      allJobs = data || [];
+      updateStats();
+      renderJobs();
+    }
+  }
+
+  function updateStats() {
+    if (currentProfile.role !== 'admin') return;
+    const today = new Date();
+    const next7 = new Date(); next7.setDate(today.getDate() + 7);
+    const todayStr = today.toISOString().split('T')[0];
+    const next7Str = next7.toISOString().split('T')[0];
+
+    let rev = 0, sqm = 0, mat = 0, leads = 0;
+    const filmTotals = {};
+    allJobs.forEach(j => {
+      if (j.status === 'New Lead') leads++;
+      if (j.status === 'Booked' && j.booked_date && j.booked_date >= todayStr && j.booked_date <= next7Str) {
+        rev += Number(j.quoted_price || 0);
+        mat += Number(j.material_cost || 0);
+        sqm += Number(j.sqm || 0);
+        filmTotals[j.film_type] = (filmTotals[j.film_type] || 0) + Number(j.sqm || 0);
+      }
+    });
+    document.getElementById('statRevenue').textContent = `€${rev.toFixed(0)}`;
+    document.getElementById('statSqm').textContent = `${sqm.toFixed(1)} m²`;
+    document.getElementById('statLeads').textContent = leads;
+    document.getElementById('statMargin').textContent = `€${(rev - mat).toFixed(0)}`;
+
+    const loadParts = Object.entries(filmTotals).map(([k, v]) => `${k}: <b>${v.toFixed(1)} m²</b>`);
+    document.getElementById('vanLoadBox').innerHTML = loadParts.length
+      ? `<b>Weekly Van Load (next 7 days):</b> ${loadParts.join(' · ')}`
+      : `<b>Weekly Van Load:</b> No booked jobs in the next 7 days.`;
+  }
+
+  function setFilter(f, el) {
+    activeFilter = f;
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    if (el) el.classList.add('active');
+    renderJobs();
+  }
+
+  function waLink(phone, text) {
+    if (!phone) return '#';
+    let clean = phone.replace(/\D/g, '');
+    if (clean.startsWith('0')) clean = '353' + clean.slice(1);
+    return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  }
+
+  function mapsLink(eircode) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(eircode || '')}`;
+  }
+
+  function renderJobs() {
+    const q = document.getElementById('searchInput').value.trim().toLowerCase();
+    const isAdmin = currentProfile.role === 'admin';
+    let list = allJobs.filter(j => {
+      const matchQ = !q || (j.client_name||'').toLowerCase().includes(q) || (j.eircode||'').toLowerCase().includes(q) || (j.routing_key||'').toLowerCase().includes(q);
+      if (!matchQ) return false;
+      if (activeFilter === 'All') return true;
+      if (activeFilter === 'Cluster') return j.status === 'Booked' || j.status === 'Quoted';
+      return j.status === activeFilter;
+    });
+
+    if (activeFilter === 'Cluster') {
+      list.sort((a, b) => (a.routing_key || 'ZZZ').localeCompare(b.routing_key || 'ZZZ'));
+    }
+
+    const container = document.getElementById('jobsList');
+    if (!list.length) {
+      container.innerHTML = `<div class="card" style="text-align:center; color:var(--muted);">No jobs match this view.</div>`;
+      return;
+    }
+
+    container.innerHTML = list.map(j => {
+      const badgeClass = j.status === 'Booked' ? 'badge-booked' : (j.status === 'New Lead' ? 'badge-lead' : '');
+      const reviewMsg = `Hi ${j.client_name.split(' ')[0]}, thanks for having Cowley Tint & Privacy today! If you're happy with the glass, we'd really appreciate a quick Google review.`;
+      const nudgeMsg = `Hi ${j.client_name.split(' ')[0]}, just checking in on your window tinting quote—I'm working near ${j.routing_key || 'your area'} soon if you'd like me to slot you in.`;
+      return `
+        <div class="card">
+          <div class="row between">
+            <div>
+              <strong>${j.client_name}</strong>
+              ${j.routing_key ? `<span class="badge badge-route">${j.routing_key}</span>` : ''}
+            </div>
+            <span class="badge ${badgeClass}">${j.status}</span>
+          </div>
+          <div style="font-size:13px; color:var(--muted); margin:6px 0;">
+            ${j.eircode ? `📍 ${j.eircode} · ` : ''}${j.booked_date ? `📅 ${j.booked_date} (Stop ${j.route_order})` : 'Unscheduled'} · ${j.job_size}
+          </div>
+          <div style="font-size:13px; margin-bottom:8px;">
+            Film: <b>${j.film_type || '-'}</b> (${j.sqm || 0} m²)
+            ${isAdmin ? ` · Quote: <b>€${j.quoted_price || 0}</b> ${j.deposit_paid ? '✅ Dep' : ''}` : ''}
+          </div>
+          ${j.notes ? `<div style="font-size:12px; color:#cbd5e1; margin-bottom:10px; background:#0f172a; padding:8px; border-radius:8px;">${j.notes}</div>` : ''}
+          <div class="row">
+            ${j.phone ? `<a class="btn btn-green btn-sm" href="${waLink(j.phone, j.status === 'Completed & Paid' ? reviewMsg : nudgeMsg)}" target="_blank">WhatsApp</a>` : ''}
+            ${j.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${j.phone}">Call</a>` : ''}
+            ${j.eircode ? `<a class="btn btn-ghost btn-sm" href="${mapsLink(j.eircode)}" target="_blank">Maps</a>` : ''}
+            <button class="btn btn-ghost btn-sm" onclick='editJob(${JSON.stringify(j).replace(/'/g, "&#39;")})'>Edit</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function openJobModal() {
+    document.getElementById('modalTitle').textContent = 'New Lead / Job';
+    document.getElementById('jobId').value = '';
+    document.getElementById('clientName').value = '';
+    document.getElementById('phone').value = '';
+    document.getElementById('eircode').value = '';
+    document.getElementById('status').value = 'New Lead';
+    document.getElementById('jobSize').value = 'Small (1.5 hrs)';
+    document.getElementById('leadReceived').value = '';
+    document.getElementById('bookedDate').value = '';
+    document.getElementById('routeOrder').value = '1';
+    document.getElementById('filmType').value = 'Silver 80 C';
+    document.getElementById('sqm').value = '0';
+    document.getElementById('quotedPrice').value = '0';
+    document.getElementById('materialCost').value = '0';
+    document.getElementById('assignedTo').value = '';
+    document.getElementById('paymentMethod').value = 'Revolut';
+    document.getElementById('depositPaid').checked = false;
+    document.getElementById('notes').value = '';
+    document.getElementById('deleteBtn').classList.add('hidden');
+    document.getElementById('routeMatchAlert').classList.add('hidden');
+    document.getElementById('jobModal').classList.remove('hidden');
+  }
+
+  function editJob(j) {
+    document.getElementById('modalTitle').textContent = 'Edit Job';
+    document.getElementById('jobId').value = j.id;
+    document.getElementById('clientName').value = j.client_name || '';
+    document.getElementById('phone').value = j.phone || '';
+    document.getElementById('eircode').value = j.eircode || '';
+    document.getElementById('status').value = j.status;
+    document.getElementById('jobSize').value = j.job_size || 'Small (1.5 hrs)';
+    document.getElementById('bookedDate').value = j.booked_date || '';
+    document.getElementById('leadReceived').value = j.lead_received
+      ? new Date(j.lead_received).toLocaleString('en-IE', {
+          day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+        })
+      : '—';
+    document.getElementById('routeOrder').value = j.route_order || 1;
+    document.getElementById('filmType').value = j.film_type || 'Silver 80 C';
+    document.getElementById('sqm').value = j.sqm || 0;
+    document.getElementById('quotedPrice').value = j.quoted_price || 0;
+    document.getElementById('materialCost').value = j.material_cost || 0;
+    document.getElementById('assignedTo').value = j.assigned_to || '';
+    document.getElementById('paymentMethod').value = j.payment_method || 'Revolut';
+    document.getElementById('depositPaid').checked = !!j.deposit_paid;
+    document.getElementById('notes').value = j.notes || '';
+    document.getElementById('deleteBtn').classList.toggle('hidden', currentProfile.role !== 'admin');
+    scheduleRouteMatchCheck();
+    document.getElementById('jobModal').classList.remove('hidden');
+  }
+
+  function closeJobModal() {
+    document.getElementById('jobModal').classList.add('hidden');
+  }
+
+  function scheduleRouteMatchCheck() {
+    clearTimeout(routeMatchTimer);
+    routeMatchTimer = setTimeout(checkRouteMatches, 350);
+  }
+
+  async function checkRouteMatches() {
+    const clean = normalizeEircode(document.getElementById('eircode').value);
+    const box = document.getElementById('routeMatchAlert');
+    const currentId = document.getElementById('jobId').value;
+    const newJobMins = jobDurationMinutes(document.getElementById('jobSize').value);
+
+    if (clean.length < 3) { box.classList.add('hidden'); return; }
+    const key = clean.slice(0, 3);
+
+    const candidates = allJobs.filter(j => j.id !== currentId && (j.status === 'Booked' || j.status === 'Quoted'));
+    const sameKey = candidates.filter(j => j.routing_key === key);
+
+    let coords = clean.length >= 6 ? await geocodeEircode(clean) : null;
+    const dayLoad = {};
+    const legNotes = [];
+
+    for (const j of candidates) {
+      if (j.booked_date) {
+        if (!dayLoad[j.booked_date]) dayLoad[j.booked_date] = { count: 0, workMins: 0, driveMins: 0, jobs: [] };
+        dayLoad[j.booked_date].count += 1;
+        dayLoad[j.booked_date].workMins += jobDurationMinutes(j.job_size);
+        dayLoad[j.booked_date].jobs.push(j);
+      }
+
+      if (coords && j.lat != null && j.lng != null) {
+        const leg = await computeDrivingLeg({ lat: Number(j.lat), lng: Number(j.lng) }, coords);
+        if (leg && leg.minutes <= 45) {
+          legNotes.push(`• <b>${j.client_name}</b> (${j.booked_date || j.status}): <b>${leg.minutes} min</b> drive (${leg.km} km)`);
+        }
+      }
+    }
+
+    let bestDateSuggestion = '';
+    const dates = Object.keys(dayLoad).sort();
+    for (const d of dates) {
+      const info = dayLoad[d];
+      const cap = getDaylightCapacity(d);
+      const hasAreaMatch = info.jobs.some(j => j.routing_key === key);
+      if (hasAreaMatch && info.workMins + newJobMins <= cap.capMinutes) {
+        bestDateSuggestion = `<br><b>Best slot:</b> ${d} (${((info.workMins + newJobMins) / 60).toFixed(1)}h used · window ${cap.windowLabel})`;
+        break;
+      }
+    }
+
+    if (!sameKey.length && !legNotes.length) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    box.classList.remove('hidden');
+    const lines = [];
+    if (legNotes.length) lines.push(...legNotes.slice(0, 4));
+    else lines.push(...sameKey.map(m => `• ${m.client_name} (${m.status}${m.booked_date ? ', ' + m.booked_date : ''})`));
+
+    box.innerHTML = `<b>${key} Route & Capacity Match:</b><br>${lines.join('<br>')}${bestDateSuggestion}`;
+  }
+
+  async function optimizeDayRoute() {
+    const targetDate = document.getElementById('optimizeDate').value;
+    const planBox = document.getElementById('routePlanBox');
+    if (!targetDate) return;
+
+    const dayJobs = allJobs.filter(j => j.booked_date === targetDate && j.status !== 'Completed & Paid');
+    if (dayJobs.length < 2) {
+      planBox.classList.remove('hidden');
+      planBox.innerHTML = `<b>Route Plan (${targetDate}):</b> Need at least 2 jobs on this date to optimize.`;
+      return;
+    }
+
+    const withCoords = [];
+    for (const j of dayJobs) {
+      let lat = j.lat, lng = j.lng;
+      if ((lat == null || lng == null) && j.eircode) {
+        const g = await geocodeEircode(j.eircode);
+        if (g) { lat = g.lat; lng = g.lng; }
+      }
+      withCoords.push({ ...j, lat, lng });
+    }
+
+    const valid = withCoords.filter(j => j.lat != null && j.lng != null);
+    if (valid.length < 2) {
+      planBox.classList.remove('hidden');
+      planBox.innerHTML = `<b>Route Plan (${targetDate}):</b> Save full Eircodes on these jobs first so Google can calculate road legs.`;
+      return;
+    }
+
+    let cursor = BASE_POINT;
+    const remaining = [...valid];
+    const ordered = [];
+    let totalDrive = 0;
+    let totalWork = 0;
+
+    while (remaining.length) {
+      let bestIdx = 0;
+      let bestLeg = { minutes: 9999, km: 0 };
+      for (let i = 0; i < remaining.length; i++) {
+        const leg = await computeDrivingLeg(cursor, { lat: Number(remaining[i].lat), lng: Number(remaining[i].lng) });
+        if (leg && leg.minutes < bestLeg.minutes) {
+          bestLeg = leg;
+          bestIdx = i;
+        }
+      }
+      const nextJob = remaining.splice(bestIdx, 1)[0];
+      ordered.push({ job: nextJob, leg: bestLeg });
+      totalDrive += bestLeg.minutes === 9999 ? 0 : bestLeg.minutes;
+      totalWork += jobDurationMinutes(nextJob.job_size);
+      cursor = { lat: Number(nextJob.lat), lng: Number(nextJob.lng) };
+    }
+
+    for (let i = 0; i < ordered.length; i++) {
+      await sb.from('jobs').update({ route_order: i + 1 }).eq('id', ordered[i].job.id);
+    }
+    await fetchJobs();
+
+    const dayCap = getDaylightCapacity(targetDate);
+    planBox.classList.remove('hidden');
+    planBox.innerHTML =
+      `<b>Optimized Route (${targetDate})</b> · Drive: <b>${totalDrive} min</b> · Work: <b>${(totalWork / 60).toFixed(1)}h</b> · Window: <b>${dayCap.windowLabel}</b><br>` +
+      ordered.map((o, idx) => `${idx + 1}. <b>${o.job.client_name}</b> (${o.job.eircode || o.job.routing_key || ''}) — ${o.leg.minutes === 9999 ? 'est.' : o.leg.minutes + ' min'}`).join('<br>');
+  }
+
+  async function saveJob() {
+    const id = document.getElementById('jobId').value;
+    const cleanEircode = document.getElementById('eircode').value.trim().toUpperCase();
+    const coords = cleanEircode.length >= 6 ? await geocodeEircode(cleanEircode) : null;
+
+    const payload = {
+      client_name: document.getElementById('clientName').value.trim(),
+      phone: document.getElementById('phone').value.trim(),
+      eircode: cleanEircode,
+      routing_key: cleanEircode.replace(/\s+/g, '').slice(0, 3) || null,
+      status: document.getElementById('status').value,
+      job_size: document.getElementById('jobSize').value,
+      booked_date: document.getElementById('bookedDate').value || null,
+      route_order: Number(document.getElementById('routeOrder').value || 1),
+      notes: document.getElementById('notes').value.trim()
+    };
+
+    if (coords) {
+      payload.lat = coords.lat;
+      payload.lng = coords.lng;
+    }
+
+    if (currentProfile.role === 'admin') {
+      payload.film_type = document.getElementById('filmType').value;
+      payload.sqm = Number(document.getElementById('sqm').value || 0);
+      payload.quoted_price = Number(document.getElementById('quotedPrice').value || 0);
+      payload.material_cost = Number(document.getElementById('materialCost').value || 0);
+      payload.assigned_to = document.getElementById('assignedTo').value || null;
+      payload.payment_method = document.getElementById('paymentMethod').value;
+      payload.deposit_paid = document.getElementById('depositPaid').checked;
+    }
+    if (!payload.client_name) return alert('Client name is required.');
+
+    const res = id
+      ? await sb.from('jobs').update(payload).eq('id', id)
+      : await sb.from('jobs').insert(payload);
+
+    if (res.error) return alert(res.error.message);
+    closeJobModal();
+    await fetchJobs();
+  }
+
+  async function deleteJob() {
+    const id = document.getElementById('jobId').value;
+    if (!id || !confirm('Delete this job?')) return;
+    await sb.from('jobs').delete().eq('id', id);
+    closeJobModal();
+    await fetchJobs();
+  }
+
+  init();
+</script>
+</body>
+</html>
+      <label style="display
