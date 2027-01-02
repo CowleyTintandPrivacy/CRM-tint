@@ -289,7 +289,56 @@
 
   // Base fallback (Rathvilly / Carlow area) if a day has no prior stop yet
   const BASE_POINT = { lat: 52.875, lng: -6.688, label: 'Base (Carlow)' };
-  const DAILY_WORK_MINUTES = 480; // 8-hour working day cap
+  function getDaylightCapacity(dateStr, lat = BASE_POINT.lat, lng = BASE_POINT.lng) {
+    const d = dateStr ? new Date(dateStr + 'T12:00:00Z') : new Date();
+    const startOfYear = new Date(Date.UTC(d.getUTCFullYear(), 0, 0));
+    const dayOfYear = Math.floor((d - startOfYear) / 86400000);
+    const rad = Math.PI / 180;
+    const deg = 180 / Math.PI;
+
+    function calcEvent(isSunrise) {
+      const lngHour = lng / 15;
+      const t = dayOfYear + ((isSunrise ? 6 : 18) - lngHour) / 24;
+      const M = (0.9856 * t) - 3.289;
+      let L = M + (1.916 * Math.sin(M * rad)) + (0.020 * Math.sin(2 * M * rad)) + 282.634;
+      L = (L + 360) % 360;
+      let RA = Math.atan(0.91764 * Math.tan(L * rad)) * deg;
+      RA = (RA + 360) % 360;
+      const Lquad = Math.floor(L / 90) * 90;
+      const RAquad = Math.floor(RA / 90) * 90;
+      RA = (RA + (Lquad - RAquad)) / 15;
+      const sinDec = 0.39782 * Math.sin(L * rad);
+      const cosDec = Math.cos(Math.asin(sinDec));
+      const cosH = (Math.cos(90.833 * rad) - (sinDec * Math.sin(lat * rad))) / (cosDec * Math.cos(lat * rad));
+      if (cosH > 1 || cosH < -1) return null;
+      let H = isSunrise ? (360 - Math.acos(cosH) * deg) : (Math.acos(cosH) * deg);
+      H = H / 15;
+      const T = H + RA - (0.06571 * t) - 6.622;
+      let UT = (T - lngHour) % 24;
+      if (UT < 0) UT += 24;
+      return UT * 60;
+    }
+
+    const sr = calcEvent(true);
+    const ss = calcEvent(false);
+    if (sr == null || ss == null) {
+      return { capMinutes: 480, windowLabel: '8.0h default' };
+    }
+
+    const startMins = sr - 60; // 1 hr before sunrise
+    const endMins = ss - 60;   // 1 hr before sunset (flip to + 60 if you want 1 hr after)
+    const capMinutes = Math.max(240, Math.round(endMins - startMins));
+
+    const fmt = (utcMins) => {
+      const dt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, Math.round(utcMins)));
+      return dt.toLocaleTimeString('en-IE', { timeZone: 'Europe/Dublin', hour: '2-digit', minute: '2-digit', hour12: false });
+    };
+
+    return {
+      capMinutes,
+      windowLabel: `${fmt(startMins)}–${fmt(endMins)} (${(capMinutes / 60).toFixed(1)}h cap)`
+    };
+  }
 
   const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   let currentUser = null;
