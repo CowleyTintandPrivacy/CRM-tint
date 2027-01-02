@@ -338,7 +338,7 @@ const capMinutes = Math.max(240, Math.round(endMins - startMins));
 
     return {
       capMinutes,
-      windowLabel: `${fmt(startMins)}–${fmt(endMins)} (${(capMinutes / 60).toFixed(1)}h cap)`
+      windowLabel: `${fmt(startMins)}–${fmt(endMins)} (${(capMinutes / 60).toFixed(1)}h daylight)`,
     };
   }
 
